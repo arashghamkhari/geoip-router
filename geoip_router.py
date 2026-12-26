@@ -1,5 +1,7 @@
 #!/usr/bin/env python3
 import csv
+import errno
+import fcntl
 import io
 import ipaddress
 import json
@@ -27,6 +29,9 @@ IP2LOCATION_URL = "https://download.ip2location.com/lite/IP2LOCATION-LITE-DB1.CS
 IP2LOCATION_MD5_URL = "https://download.ip2location.com/lite/IP2LOCATION-LITE-DB1.CSV.ZIP.md5"
 
 CHECK_INTERVAL_SECONDS = 300
+# Locally reserved route protocol; do not share with another routing agent.
+ROUTE_PROTOCOL = 253
+MAIN_TABLE = 254
 
 
 @dataclass(frozen=True)
@@ -267,101 +272,103 @@ def route_key_from_kernel(route: dict, index_to_name: Dict[int, str]) -> Optiona
     return (cidr, iface, gateway)
 
 
-def get_existing_routes_snapshot(ipr: IPRoute, iface_names: Set[str]) -> Set[Tuple[str, str, Optional[str]]]:
-    index_to_name: Dict[int, str] = {}
-    for iface in iface_names:
-        idxs = ipr.link_lookup(ifname=iface)
-        if idxs:
-            index_to_name[idxs[0]] = iface
-
-    existing: Set[Tuple[str, str, Optional[str]]] = set()
-
-    for family in (socket.AF_INET,):
-        for route in ipr.get_routes(family=family):
-            key = route_key_from_kernel(route, index_to_name)
-            if key and key[1] in iface_names:
-                existing.add(key)
-
-    return existing
+def get_existing_routes_snapshot(ipr: IPRoute) -> Tuple[Set[DesiredRoute], Set[str]]:
+    """Return our routes and all occupied destination prefixes in the main table."""
+    names = {link["index"]: link.get_attr("IFLA_IFNAME") for link in ipr.get_links()}
+    owned: Set[DesiredRoute] = set()
+    occupied: Set[str] = set()
+    for route in ipr.get_routes(family=socket.AF_INET):
+        attrs = dict(route.get("attrs", []))
+        if attrs.get("RTA_TABLE", route.get("table")) != MAIN_TABLE:
+            continue
+        dst = attrs.get("RTA_DST", "0.0.0.0")
+        cidr = str(ipaddress.ip_network(f"{dst}/{route['dst_len']}", strict=False))
+        occupied.add(cidr)
+        key = route_key_from_kernel(route, names)
+        if route.get("proto") == ROUTE_PROTOCOL and key:
+            owned.add(DesiredRoute(*key))
+    return owned, occupied
 
 
 def add_route(ipr: IPRoute, route: DesiredRoute, link_indexes: Dict[str, int]) -> None:
-    kwargs = {
-        "dst": route.cidr,
-        "gateway": route.gateway,
-        "oif": link_indexes[route.iface],
-    }
-
+    kwargs = {"dst": route.cidr, "oif": link_indexes[route.iface], "proto": ROUTE_PROTOCOL,
+              "table": MAIN_TABLE}
     if route.gateway:
         kwargs["gateway"] = route.gateway
-
-    try:
-        ipr.route("replace", **kwargs)
-    except NetlinkError as exc:
-        raise RuntimeError(
-            f"failed to add/replace route {route.cidr} via iface={route.iface} gateway={route.gateway}: {exc}"
-        ) from exc
+    ipr.route("add", **kwargs)
 
 
 def delete_route(ipr: IPRoute, route: DesiredRoute, link_indexes: Dict[str, int]) -> None:
-    kwargs = {
-        "dst": route.cidr,
-        "gateway": route.gateway,
-        "oif": link_indexes[route.iface],
-    }
-
+    kwargs = {"dst": route.cidr, "oif": link_indexes[route.iface], "proto": ROUTE_PROTOCOL,
+              "table": MAIN_TABLE}
     if route.gateway:
         kwargs["gateway"] = route.gateway
-
-    try:
-        ipr.route("del", **kwargs)
-    except NetlinkError:
-        pass
+    ipr.route("del", **kwargs)
 
 
-def sync_routes(
-        country_cidrs: Dict[str, Set[str]],
-        config: Config,
-        managed_routes: Set[DesiredRoute],
-) -> Set[DesiredRoute]:
-    desired_routes = build_desired_routes(country_cidrs, config)
-    iface_names = {route.iface for route in desired_routes} or {cfg.iface for cfg in config.countries.values()}
-
+def sync_routes(country_cidrs: Dict[str, Set[str]], config: Config,
+                managed_routes: Set[DesiredRoute]) -> Set[DesiredRoute]:
+    desired = build_desired_routes(country_cidrs, config)
     with IPRoute() as ipr:
-        link_indexes = get_link_indexes(ipr, desired_routes if desired_routes else set(
-            DesiredRoute(cidr="0.0.0.0/32", iface=iface) for iface in iface_names
-        ))
-
-        existing_snapshot = get_existing_routes_snapshot(ipr, iface_names)
-        existing_routes = {
-            DesiredRoute(cidr=cidr, iface=iface, gateway=gateway)
-            for cidr, iface, gateway in existing_snapshot
-        }
-
-        to_add = desired_routes - existing_routes
-        to_remove = managed_routes - desired_routes
-
-        for route in to_add:
-            add_route(ipr, route, link_indexes)
-
-        for route in to_remove:
-            delete_route(ipr, route, link_indexes)
-
-    return set(desired_routes)
+        owned, occupied = get_existing_routes_snapshot(ipr)
+        managed_routes.clear()
+        managed_routes.update(owned)
+        # Remove stale owned routes before attempting to add replacements.
+        for route in owned - desired:
+            idxs = ipr.link_lookup(ifname=route.iface)
+            if not idxs:
+                continue
+            try:
+                delete_route(ipr, route, {route.iface: idxs[0]})
+            except NetlinkError as exc:
+                print(f"[geoip-router] failed to delete {route.cidr}: {exc}", file=sys.stderr)
+                continue
+            managed_routes.discard(route)
+        # Refresh after deletions: another route may occupy the same prefix.
+        owned, occupied = get_existing_routes_snapshot(ipr)
+        managed_routes.clear()
+        managed_routes.update(owned)
+        indexes = get_link_indexes(ipr, desired)
+        for route in desired - owned:
+            if route.cidr in occupied:
+                print(f"[geoip-router] route conflict for {route.cidr}; leaving existing route unchanged", file=sys.stderr)
+                continue
+            try:
+                add_route(ipr, route, indexes)
+            except NetlinkError as exc:
+                if exc.code == errno.EEXIST:
+                    print(f"[geoip-router] route conflict for {route.cidr}", file=sys.stderr)
+                    continue
+                raise
+            managed_routes.add(route)
+            occupied.add(route.cidr)
+    return managed_routes
 
 
 def cleanup_routes(managed_routes: Set[DesiredRoute]) -> None:
-    if not managed_routes:
-        return
-
     with IPRoute() as ipr:
-        link_indexes = get_link_indexes(ipr, managed_routes)
-        for route in managed_routes:
-            delete_route(ipr, route, link_indexes)
+        owned, _ = get_existing_routes_snapshot(ipr)
+        for route in owned:
+            idxs = ipr.link_lookup(ifname=route.iface)
+            if not idxs:
+                continue
+            try:
+                delete_route(ipr, route, {route.iface: idxs[0]})
+            except NetlinkError as exc:
+                print(f"[geoip-router] failed to delete {route.cidr}: {exc}", file=sys.stderr)
 
 
 def main() -> None:
     ensure_dirs()
+    with (STATE_DIR / "daemon.lock").open("a") as lock_file:
+        try:
+            fcntl.flock(lock_file, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            raise RuntimeError("another geoip-router instance is running")
+        run_daemon()
+
+
+def run_daemon() -> None:
     stop = False
     managed_routes: Set[DesiredRoute] = set()
 
@@ -378,19 +385,21 @@ def main() -> None:
             state = load_state()
 
             country_cidrs = load_exported_cidrs(EXPORT_DIR, config)
-            if not country_cidrs:
-                raise ValueError("CIDR data is not available")
-            managed_routes = sync_routes(country_cidrs, config, managed_routes)
+            if country_cidrs:
+                managed_routes = sync_routes(country_cidrs, config, managed_routes)
 
             remote_md5 = get_md5_from_remote()
-            if state.get("last_md5") != remote_md5:
+            if not country_cidrs or state.get("last_md5") != remote_md5:
                 with tempfile.TemporaryDirectory() as tmpdir:
                     tmp_zip = Path(tmpdir) / "IP2LOCATION-LITE-DB1.CSV.ZIP"
                     download_zip(tmp_zip)
                     extract_country_cidrs(tmp_zip, EXPORT_DIR)
                 state["last_md5"] = remote_md5
                 save_state(state)
-                continue
+                country_cidrs = load_exported_cidrs(EXPORT_DIR, config)
+                if not country_cidrs:
+                    raise ValueError("CIDR data is not available for configured countries")
+                managed_routes = sync_routes(country_cidrs, config, managed_routes)
 
         except Exception as exc:
             print(f"[geoip-router] error: {exc}", file=sys.stderr)

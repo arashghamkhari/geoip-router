@@ -76,46 +76,75 @@ get_latest_release_tarball_url() {
 }
 
 install_app_files() {
-  local tmpdir release_archive extracted_dir tarball_url
-  rm -rf "${APP_DIR}"
+  local target="$1" tmpdir release_archive extracted_dir tarball_url
   tarball_url="$(get_latest_release_tarball_url)"
   tmpdir="$(mktemp -d)"
   release_archive="${tmpdir}/release.tar.gz"
-
-  echo "Downloading latest release from GitHub..."
-  curl -fsSL "${tarball_url}" -o "${release_archive}"
-
-  tar -xzf "${release_archive}" -C "${tmpdir}"
-
-  extracted_dir="$(find "${tmpdir}" -mindepth 1 -maxdepth 1 -type d | head -n 1)"
-  if [[ -z "${extracted_dir}" ]]; then
-    echo "Failed to extract release archive" >&2
-    exit 1
+  if ! curl -fsSL "${tarball_url}" -o "${release_archive}" ||
+     ! tar -xzf "${release_archive}" -C "${tmpdir}"; then
+    rm -rf "${tmpdir}"
+    return 1
   fi
-
-  mkdir -p "${APP_DIR}"
-  (
-    cd "${extracted_dir}"
-    cp -a . "${APP_DIR}/"
-  )
-
-  chmod 0755 "${APP_DIR}/geoip_router.py"
-
+  extracted_dir="$(find "${tmpdir}" -mindepth 1 -maxdepth 1 -type d | head -n 1)"
+  if [[ -z "${extracted_dir}" || ! -f "${extracted_dir}/geoip_router.py" || ! -f "${extracted_dir}/Pipfile" ]]; then
+    echo "Release archive is missing required application files" >&2
+    rm -rf "${tmpdir}"
+    return 1
+  fi
+  if ! cp -a "${extracted_dir}/." "${target}/" || ! chmod 0755 "${target}/geoip_router.py"; then
+    rm -rf "${tmpdir}"
+    return 1
+  fi
   rm -rf "${tmpdir}"
 }
 
 install_python_deps() {
-  echo "Installing pipenv via pip..."
-  python3 -m venv "${VENV_DIR}"
-  "${VENV_DIR}/bin/pip" install --upgrade pip pipenv
-
-  echo "Creating Pipfile and installing dependencies via pipenv..."
-  cd "${APP_DIR}"
-
-  export PIPENV_VENV_IN_PROJECT=1
-
-  "${VENV_DIR}/bin/pipenv" install requests pyroute2
+  local target="$1"
+  python3 -m venv "${target}/.venv" || return 1
+  "${target}/.venv/bin/pip" install --upgrade pip pipenv || return 1
+  (cd "${target}" && PIPENV_VENV_IN_PROJECT=1 "${target}/.venv/bin/pipenv" install requests pyroute2) || return 1
+  "${target}/.venv/bin/python" -c 'import requests, pyroute2' || return 1
 }
+
+# Keep the old tree and unit until the new service has started successfully.
+install_transaction() (
+  local stage backup unit_backup had_app=0 had_unit=0 was_active=0 activated=0 new_installed=0
+  stage="$(mktemp -d "${APP_DIR}.stage.XXXXXX")"
+  backup="${stage}.backup"
+  unit_backup="${stage}.service"
+  rollback() {
+    local status=$?
+    trap - EXIT
+    if (( status != 0 && activated )); then
+      systemctl stop "${APP_NAME}.service" || true
+      if (( new_installed )); then rm -rf "${APP_DIR}"; fi
+      if (( had_app )); then mv "${backup}" "${APP_DIR}" || true; fi
+      if (( had_unit )); then cp -a "${unit_backup}" "${SERVICE_FILE}" || true; else rm -f "${SERVICE_FILE}"; fi
+      systemctl daemon-reload || true
+      if (( was_active )); then systemctl start "${APP_NAME}.service" || true; fi
+    fi
+    rm -rf "${stage}"
+    rm -f "${unit_backup}"
+    exit "$status"
+  }
+  trap rollback EXIT
+  install_app_files "${stage}"
+  install_python_deps "${stage}"
+  install_config
+  if [[ -e "${SERVICE_FILE}" ]]; then cp -a "${SERVICE_FILE}" "${unit_backup}"; had_unit=1; fi
+  activated=1
+  if systemctl is-active --quiet "${APP_NAME}.service"; then
+    was_active=1
+    systemctl stop "${APP_NAME}.service"
+  fi
+  if [[ -e "${APP_DIR}" ]]; then mv "${APP_DIR}" "${backup}"; had_app=1; fi
+  mv "${stage}" "${APP_DIR}"
+  new_installed=1
+  install_service
+  systemctl is-active --quiet "${APP_NAME}.service"
+  rm -rf "${backup}"
+  activated=0
+)
 
 install_config() {
   if [[ ! -f "${CONFIG_FILE}" ]]; then
@@ -168,10 +197,7 @@ show_status() {
 main() {
   require_root
   install_packages
-  install_app_files
-  install_python_deps
-  install_config
-  install_service
+  install_transaction
   show_status
 }
 

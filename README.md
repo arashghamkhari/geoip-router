@@ -51,3 +51,17 @@ bash uninstall.sh --purge
 ```
 
 If route cleanup fails on shutdown, rerun `bash uninstall.sh` after ensuring `pyroute2` is available.
+## Route ownership and conflicts
+
+GeoIP Router marks routes in the main routing table with Linux route protocol
+`253`. Reserve this protocol number for GeoIP Router on the host: another
+application using the same number may have its routes mistaken for GeoIP
+Router routes. On restart, marked routes are recovered from the kernel and
+reconciled with the current configuration. Routes from older versions that
+lack this marker cannot be identified safely and must be inspected manually.
+
+If another route already occupies a desired destination in the main table,
+the daemon leaves it in place and logs a conflict. It retries on later checks.
+The installer stages dependencies before replacing an installation and rolls
+back if the service fails its initial systemd active-state check. That check
+does not verify that GeoIP data was downloaded or that all routes were applied.
