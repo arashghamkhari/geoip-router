@@ -96,11 +96,8 @@ logs a conflict, and retries on later checks. Routes in other tables are preserv
 ## Builds and releases
 
 `.github/workflows/deb.yml` builds and tests packages natively on Ubuntu 24.04
-for both architectures. Pull requests and pushes to `main` produce downloadable
-workflow artifacts with a development version derived from the latest version tag.
-Manual runs require an explicit package version and also publish a release; there
-is no default release version. If its tag does not exist, it is created at the
-commit used for the build. An existing tag must point to that same commit.
+for both architectures. It runs only when a version tag is pushed; commits to
+`main` and pull requests do not trigger it.
 Pushing a new `vX.Y.Z` tag builds both packages, runs tests, and then creates or
 updates the GitHub Release with `.deb` files and SHA-256 checksums.
 Workflow artifacts are also uploaded as individual, unzipped files named
