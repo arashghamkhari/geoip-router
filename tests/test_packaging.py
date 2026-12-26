@@ -36,7 +36,7 @@ class PackagingTests(unittest.TestCase):
             for arch in ('amd64', 'arm64'):
                 with patch.object(builder.subprocess, 'run', side_effect=run):
                     builder.build('1.0.4', arch, temp)
-                package = Path(temp) / f'geoip-router_1.0.4_{arch}.deb'
+                package = Path(temp) / f'geoip-router-1.0.4-{arch}.deb'
                 fields = original_run(['dpkg-deb', '-f', str(package)], check=True, capture_output=True, text=True).stdout
                 self.assertIn('Architecture: ' + arch, fields)
                 self.assertIn('python3 (>= 3.12)', fields)

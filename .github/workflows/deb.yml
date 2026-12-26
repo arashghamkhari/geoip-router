@@ -16,6 +16,8 @@ permissions:
 
 jobs:
   build:
+    outputs:
+      version: ${{ steps.version.outputs.value }}
     strategy:
       fail-fast: false
       matrix:
@@ -68,32 +70,40 @@ jobs:
           sudo env GEOIP_ROUTER_TEST_APP=/tmp/package-root/usr/lib/geoip-router unshare --net python3 -B tests/kernel_routes.py
           sudo bash tests/package-lifecycle.sh /tmp/previous/*.deb "$package"
       - name: Checksums
-        run: cd dist && sha256sum *.deb > SHA256SUMS-${{ matrix.arch }}
-      - uses: actions/upload-artifact@v4
+        env:
+          VERSION: ${{ steps.version.outputs.value }}
+          ARCH: ${{ matrix.arch }}
+        run: |
+          cd dist
+          package="geoip-router-${VERSION}-${ARCH}.deb"
+          sha256sum "$package" > "$package.sha256"
+      - uses: actions/upload-artifact@v7
         with:
-          name: deb-${{ matrix.arch }}
-          path: dist/*
+          path: dist/geoip-router-${{ steps.version.outputs.value }}-${{ matrix.arch }}.deb
+          archive: false
+          if-no-files-found: error
+      - uses: actions/upload-artifact@v7
+        with:
+          path: dist/geoip-router-${{ steps.version.outputs.value }}-${{ matrix.arch }}.deb.sha256
+          archive: false
           if-no-files-found: error
 
   release:
-    if: startsWith(github.ref, 'refs/tags/v')
+    if: startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch'
     needs: build
     runs-on: ubuntu-24.04
     permissions:
       contents: write
     steps:
-      - uses: actions/download-artifact@v4
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v8
         with:
-          pattern: deb-*
+          pattern: geoip-router-*
           merge-multiple: true
           path: dist
       - name: Publish release assets
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
-          RELEASE_TAG: ${{ github.ref_name }}
-        run: |
-          if ! gh release view "$RELEASE_TAG" >/dev/null 2>&1; then
-            gh release create "$RELEASE_TAG" --verify-tag --title "$RELEASE_TAG" --generate-notes
-          fi
-          gh release upload "$RELEASE_TAG" dist/* --clobber
+          VERSION: ${{ needs.build.outputs.version }}
+        run: bash scripts/publish-release.sh

@@ -22,8 +22,8 @@ Download the package matching `dpkg --print-architecture` from
 From the directory containing the downloaded file:
 
 ```bash
-sudo apt install ./geoip-router_1.0.4_amd64.deb
-# On ARM64, use geoip-router_1.0.4_arm64.deb instead.
+sudo apt install ./geoip-router-1.0.4-amd64.deb
+# On ARM64, use geoip-router-1.0.4-arm64.deb instead.
 ```
 
 The filenames above illustrate version 1.0.4; use the version you downloaded.
@@ -75,7 +75,7 @@ Preserve `/etc/geoip-router` and stop the old service before installing:
 sudo systemctl disable --now geoip-router.service
 sudo mv /etc/systemd/system/geoip-router.service /root/geoip-router.service.legacy
 sudo systemctl daemon-reload
-sudo apt install ./geoip-router_1.0.4_amd64.deb
+sudo apt install ./geoip-router-1.0.4-amd64.deb
 ```
 
 The old `/opt/geoip-router` tree is not deleted automatically. It can be removed
@@ -98,9 +98,13 @@ logs a conflict, and retries on later checks. Routes in other tables are preserv
 `.github/workflows/deb.yml` builds and tests packages natively on Ubuntu 24.04
 for both architectures. Pull requests and pushes to `main` produce downloadable
 workflow artifacts with a development version derived from the latest version tag.
-Manual runs require an explicit package version; there is no default release version.
+Manual runs require an explicit package version and also publish a release; there
+is no default release version. If its tag does not exist, it is created at the
+commit used for the build. An existing tag must point to that same commit.
 Pushing a new `vX.Y.Z` tag builds both packages, runs tests, and then creates or
-updates the GitHub Release with `.deb` files and SHA-256 checksums. Both architecture
+updates the GitHub Release with `.deb` files and SHA-256 checksums.
+Workflow artifacts are also uploaded as individual, unzipped files named
+`geoip-router-VERSION-ARCH.deb` and `geoip-router-VERSION-ARCH.deb.sha256`. Both architecture
 jobs must succeed before publishing. Adding this workflow does not rebuild old tags.
 
 Local build (requires Python with pip and `dpkg-deb`):

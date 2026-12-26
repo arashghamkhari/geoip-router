@@ -65,7 +65,7 @@ def build(version, arch, output):
         shutil.copy2(ROOT / "README.md", docs)
         shutil.copy2(requirements, docs / "bundled-requirements.txt")
         subprocess.run(["dpkg-deb", "--root-owner-group", "--build", str(stage),
-                        str(output / f"geoip-router_{version}_{arch}.deb")], check=True)
+                        str(output / f"geoip-router-{version}-{arch}.deb")], check=True)
 
 
 if __name__ == "__main__":
