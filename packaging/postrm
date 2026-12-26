@@ -1,0 +1,13 @@
+#!/bin/sh
+set -eu
+if [ "$1" = remove ]; then
+    deb-systemd-helper mask geoip-router.service >/dev/null || true
+fi
+if [ "$1" = purge ]; then
+    deb-systemd-helper purge geoip-router.service >/dev/null || true
+    deb-systemd-helper unmask geoip-router.service >/dev/null || true
+    rm -rf /var/lib/geoip-router
+fi
+if [ -d /run/systemd/system ]; then
+    systemctl --system daemon-reload >/dev/null || true
+fi

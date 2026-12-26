@@ -1,0 +1,16 @@
+#!/bin/sh
+set -eu
+if [ "$1" = configure ]; then
+    mkdir -p /var/lib/geoip-router
+    chmod 0755 /var/lib/geoip-router
+    deb-systemd-helper unmask geoip-router.service >/dev/null || true
+    if deb-systemd-helper --quiet was-enabled geoip-router.service; then
+        deb-systemd-helper enable geoip-router.service >/dev/null || true
+    else
+        deb-systemd-helper update-state geoip-router.service >/dev/null || true
+    fi
+    if [ -d /run/systemd/system ]; then
+        systemctl --system daemon-reload >/dev/null || true
+        deb-systemd-invoke start geoip-router.service >/dev/null || true
+    fi
+fi

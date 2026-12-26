@@ -1,0 +1,8 @@
+#!/bin/sh
+set -eu
+if [ "$1" = install ] && [ -f /etc/systemd/system/geoip-router.service ]; then
+    echo 'Legacy service detected. Stop and disable geoip-router.service, then move' >&2
+    echo '/etc/systemd/system/geoip-router.service out of the systemd directory.' >&2
+    echo 'Run systemctl daemon-reload and retry. Keep /etc/geoip-router.' >&2
+    exit 1
+fi

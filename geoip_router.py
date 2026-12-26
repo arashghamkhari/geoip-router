@@ -345,7 +345,8 @@ def sync_routes(country_cidrs: Dict[str, Set[str]], config: Config,
     return managed_routes
 
 
-def cleanup_routes(managed_routes: Set[DesiredRoute]) -> None:
+def cleanup_routes(managed_routes: Set[DesiredRoute], strict: bool = False) -> None:
+    failed = False
     with IPRoute() as ipr:
         owned, _ = get_existing_routes_snapshot(ipr)
         for route in owned:
@@ -355,7 +356,11 @@ def cleanup_routes(managed_routes: Set[DesiredRoute]) -> None:
             try:
                 delete_route(ipr, route, {route.iface: idxs[0]})
             except NetlinkError as exc:
+                failed = True
                 print(f"[geoip-router] failed to delete {route.cidr}: {exc}", file=sys.stderr)
+
+    if strict and failed:
+        raise RuntimeError("could not remove all managed routes")
 
 
 def main() -> None:

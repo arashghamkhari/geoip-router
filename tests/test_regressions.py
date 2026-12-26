@@ -1,10 +1,7 @@
 import contextlib
 import io
-import os
 from pathlib import Path
 import signal
-import subprocess
-import tarfile
 import tempfile
 import unittest
 from unittest.mock import patch
@@ -96,6 +93,15 @@ class RouteTests(unittest.TestCase):
                 owned = self.sync()
         self.assertFalse(owned)
 
+    def test_strict_cleanup_reports_failure_and_preserves_owned_route(self):
+        from pyroute2.netlink.exceptions import NetlinkError
+        self.sync()
+        with patch.object(router, "delete_route", side_effect=NetlinkError(1)):
+            with contextlib.redirect_stderr(io.StringIO()):
+                with self.assertRaises(RuntimeError):
+                    router.cleanup_routes(set(), strict=True)
+        self.assertTrue(router.get_existing_routes_snapshot(self.ipr)[0])
+
 
 class StartupTests(unittest.TestCase):
     def run_startup(self, cached, md5):
@@ -153,56 +159,6 @@ class StartupTests(unittest.TestCase):
         self.assertEqual((fetch, save), (1, 1))
         self.assertEqual(calls[0].args[0], cached)
         self.assertEqual(calls[1].args[0], {"IR": {"198.51.100.0/24"}})
-
-
-class InstallerTests(unittest.TestCase):
-    def setUp(self):
-        self.tmp = tempfile.TemporaryDirectory()
-        self.addCleanup(self.tmp.cleanup)
-        self.root = Path(self.tmp.name)
-        self.app = self.root / "app"
-        self.app.mkdir()
-        (self.app / "marker").write_text("old")
-        self.unit = self.root / "service"
-        self.unit.write_text("old unit")
-        self.library = self.root / "installer.sh"
-        self.library.write_text((ROOT / "install.sh").read_text().rsplit('main "$@"', 1)[0])
-
-    def run_transaction(self, fail):
-        script = """source "$1"
-APP_DIR="$TEST_ROOT/app"
-SERVICE_FILE="$TEST_ROOT/service"
-install_app_files() { echo new > "$1/marker"; }
-install_python_deps() { [[ "$FAIL" != deps ]]; }
-install_config() { :; }
-systemctl() { echo "$*" >> "$TEST_ROOT/calls"; if [[ "$1" == is-active && "$FAIL" == health && -f "$TEST_ROOT/starting" ]]; then return 1; fi; return 0; }
-install_service() { echo new > "$SERVICE_FILE"; touch "$TEST_ROOT/starting"; [[ "$FAIL" != start ]]; }
-install_transaction
-"""
-        return subprocess.run(["bash", "-c", script, "test", str(self.library)],
-            env=dict(os.environ, TEST_ROOT=str(self.root), FAIL=fail), capture_output=True, text=True)
-
-    def test_dependency_failure_preserves_previous_installation(self):
-        result = self.run_transaction("deps")
-        self.assertNotEqual(result.returncode, 0)
-        self.assertEqual((self.app / "marker").read_text(), "old")
-        self.assertEqual(self.unit.read_text(), "old unit")
-
-    def test_service_failure_rolls_back(self):
-        for failure in ("start", "health"):
-            with self.subTest(failure=failure):
-                result = self.run_transaction(failure)
-                self.assertNotEqual(result.returncode, 0)
-                self.assertEqual((self.app / "marker").read_text(), "old")
-                self.assertEqual(self.unit.read_text(), "old unit")
-                self.assertIn("start geoip-router.service", (self.root / "calls").read_text())
-                (self.root / "starting").unlink(missing_ok=True)
-
-    def test_success_installs_new_release(self):
-        result = self.run_transaction("")
-        self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertEqual((self.app / "marker").read_text().strip(), "new")
-        self.assertEqual(self.unit.read_text().strip(), "new")
 
 
 if __name__ == "__main__":

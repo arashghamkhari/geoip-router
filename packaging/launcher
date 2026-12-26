@@ -1,0 +1,31 @@
+#!/usr/bin/python3
+import argparse
+from pathlib import Path
+import sys
+
+sys.dont_write_bytecode = True
+APP = Path('/usr/lib/geoip-router')
+sys.path[:0] = [str(APP), str(APP / 'vendor')]
+parser = argparse.ArgumentParser(description='Country-based Linux routing daemon')
+parser.add_argument('--version', action='store_true')
+parser.add_argument('--check-config', action='store_true')
+parser.add_argument('--cleanup', action='store_true')
+args = parser.parse_args()
+if args.version:
+    print((APP / 'VERSION').read_text().strip())
+    sys.exit(0)
+import geoip_router
+if args.check_config:
+    try:
+        geoip_router.load_config()
+    except (OSError, ValueError) as exc:
+        print(str(exc), file=sys.stderr)
+        sys.exit(1)
+elif args.cleanup:
+    import fcntl
+    geoip_router.ensure_dirs()
+    with (geoip_router.STATE_DIR / 'daemon.lock').open('a') as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        geoip_router.cleanup_routes(set(), strict=True)
+else:
+    geoip_router.main()

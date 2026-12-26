@@ -1,2 +1,6 @@
 /.idea
 /.aider*
+/dist/
+__pycache__/
+*.pyc
+/.build-venv/

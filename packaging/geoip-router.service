@@ -1,0 +1,20 @@
+[Unit]
+Description=GeoIP Router
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+ExecCondition=/usr/bin/geoip-router --check-config
+ExecStart=/usr/bin/geoip-router
+ExecStopPost=/usr/bin/geoip-router --cleanup
+Restart=on-failure
+RestartSec=5
+TimeoutStopSec=180
+StateDirectory=geoip-router
+Environment=PYTHONDONTWRITEBYTECODE=1
+User=root
+Group=root
+
+[Install]
+WantedBy=multi-user.target

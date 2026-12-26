@@ -1,0 +1,11 @@
+#!/bin/sh
+set -eu
+case "$1" in
+    remove|upgrade|deconfigure)
+        if [ -d /run/systemd/system ]; then
+            deb-systemd-invoke stop geoip-router.service >/dev/null
+            # Also remove marked routes if the daemon had already crashed.
+            /usr/bin/geoip-router --cleanup
+        fi
+        ;;
+esac
